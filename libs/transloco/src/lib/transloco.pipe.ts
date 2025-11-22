@@ -6,11 +6,11 @@ import {
   Pipe,
   PipeTransform,
 } from '@angular/core';
-import { forkJoin, Observable, Subscription, switchMap } from 'rxjs';
+import { map, Subscription, switchMap } from 'rxjs';
 import { OrArray } from '@jsverse/utils';
 
 import { TranslocoService } from './transloco.service';
-import { Translation, TranslocoScope } from './transloco.types';
+import { TranslocoScope } from './transloco.types';
 import { TRANSLOCO_SCOPE } from './transloco-scope';
 import { TRANSLOCO_LANG } from './transloco-lang';
 import {
@@ -20,7 +20,6 @@ import {
 import { LangResolver } from './lang-resolver';
 import { ScopeResolver } from './scope-resolver';
 import { HashMap } from './utils/type.utils';
-import { resolveInlineLoader } from './utils/scope.utils';
 
 @Pipe({
   name: 'transloco',
@@ -31,9 +30,7 @@ export class TranslocoPipe implements PipeTransform, OnDestroy {
   private subscription: Subscription | null = null;
   private lastValue = '';
   private lastKey: string | undefined;
-  private path: string | undefined;
   private langResolver = new LangResolver();
-  private scopeResolver!: ScopeResolver;
 
   constructor(
     private service: TranslocoService,
@@ -44,9 +41,7 @@ export class TranslocoPipe implements PipeTransform, OnDestroy {
     @Inject(TRANSLOCO_LANG)
     private providerLang: string | undefined,
     private cdr: ChangeDetectorRef,
-  ) {
-    this.scopeResolver = new ScopeResolver(this.service);
-  }
+  ) {}
 
   // null is for handling strict mode + async pipe types https://github.com/jsverse/transloco/issues/311
   // null is for handling strict mode + optional chaining types https://github.com/jsverse/transloco/issues/488
@@ -82,17 +77,13 @@ export class TranslocoPipe implements PipeTransform, OnDestroy {
             active: activeLang,
           });
 
-          return Array.isArray(this.providerScope)
-            ? forkJoin(
-                this.providerScope.map((providerScope) =>
-                  this.resolveScope(lang, providerScope),
-                ),
-              )
-            : this.resolveScope(lang, this.providerScope);
+          return this.service
+            ._loadScopes(lang, this.providerScope)
+            .pipe(map(() => lang));
         }),
         listenOrNotOperator(listenToLangChange),
       )
-      .subscribe(() => this.updateValue(key, params));
+      .subscribe((lang) => this.updateValue(key, params, lang));
 
     return this.lastValue;
   }
@@ -104,23 +95,8 @@ export class TranslocoPipe implements PipeTransform, OnDestroy {
     this.subscription = null;
   }
 
-  private updateValue(key: string, params?: HashMap | undefined) {
-    const lang = this.langResolver.resolveLangBasedOnScope(this.path!);
+  private updateValue(key: string, params: HashMap | undefined, lang: string) {
     this.lastValue = this.service.translate(key, params, lang);
     this.cdr.markForCheck();
-  }
-
-  private resolveScope(
-    lang: string,
-    providerScope: TranslocoScope | null,
-  ): Observable<Translation | Translation[]> {
-    const resolvedScope = this.scopeResolver.resolve({
-      inline: undefined,
-      provider: providerScope,
-    });
-    this.path = this.langResolver.resolveLangPath(lang, resolvedScope);
-    const inlineLoader = resolveInlineLoader(providerScope, resolvedScope);
-
-    return this.service._loadDependencies(this.path, inlineLoader);
   }
 }

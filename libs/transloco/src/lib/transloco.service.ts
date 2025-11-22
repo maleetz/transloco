@@ -22,7 +22,14 @@ import {
   tap,
 } from 'rxjs';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { isEmpty, isNil, isString, size, toCamelCase } from '@jsverse/utils';
+import {
+  isEmpty,
+  isNil,
+  isString,
+  OrArray,
+  size,
+  toCamelCase,
+} from '@jsverse/utils';
 
 import {
   DefaultLoader,
@@ -38,6 +45,7 @@ import {
   InlineLoader,
   LangDefinition,
   LoadOptions,
+  ProviderScope,
   SetTranslationOptions,
   TranslateObjectParams,
   TranslateParams,
@@ -70,6 +78,8 @@ import {
   isScopeObject,
   resolveInlineLoader,
 } from './utils/scope.utils';
+import { ScopeResolver } from './scope-resolver';
+import { LangResolver } from './lang-resolver';
 
 let service: TranslocoService;
 
@@ -102,6 +112,8 @@ export class TranslocoService {
   private lang: BehaviorSubject<string>;
   private failedLangs = new Set<string>();
   private events = new Subject<TranslocoEvents>();
+  private scopeResolver = new ScopeResolver(this);
+  private langResolver = new LangResolver();
 
   events$ = this.events.asObservable();
   readonly config: TranslocoConfig & {
@@ -322,7 +334,7 @@ export class TranslocoService {
   selectTranslate<T = any>(
     key: TranslateParams,
     params?: HashMap,
-    lang?: string | TranslocoScope | TranslocoScope[],
+    lang?: TranslocoScope | TranslocoScope[],
     _isObject = false,
   ): Observable<T> {
     let inlineLoader: InlineLoader | undefined;
@@ -338,7 +350,25 @@ export class TranslocoService {
       return this.langChanges$.pipe(switchMap((lang) => load(lang)));
     }
 
-    lang = Array.isArray(lang) ? lang[0] : lang;
+    if (Array.isArray(lang)) {
+      if (this.config.scopes.autoPrefixKeys) {
+        lang = lang[0];
+      } else if (this.isScopeObjectArray(lang)) {
+        const scopes = lang;
+        return this.langChanges$.pipe(
+          switchMap((lang) => {
+            return this._loadScopes(lang, scopes).pipe(
+              map(() =>
+                _isObject
+                  ? this.translateObject(key, params, lang)
+                  : this.translate(key, params, lang),
+              ),
+            );
+          }),
+        );
+      }
+    }
+
     if (isScopeObject(lang)) {
       // it's a scope object.
       const providerScope = lang;
@@ -658,13 +688,42 @@ export class TranslocoService {
     return this.getAvailableLangsIds().indexOf(lang) !== -1;
   }
 
+  _loadScopes(
+    lang: string,
+    translocoScopes: OrArray<TranslocoScope> | null,
+    inlineScope?: string,
+  ): Observable<unknown> {
+    return Array.isArray(translocoScopes)
+      ? forkJoin(
+          translocoScopes.map((translocoScope) =>
+            this.resolveScope(lang, translocoScope, inlineScope),
+          ),
+        )
+      : this.resolveScope(lang, translocoScopes, inlineScope);
+  }
+
+  private resolveScope(
+    lang: string,
+    providerScope: TranslocoScope | null,
+    inlineScope: string | undefined,
+  ): Observable<Translation | Translation[]> {
+    const resolvedScope = this.scopeResolver.resolve({
+      inline: inlineScope,
+      provider: providerScope,
+    });
+    const path = this.langResolver.resolveLangPath(lang, resolvedScope);
+    const inlineLoader = resolveInlineLoader(providerScope, resolvedScope);
+
+    return this._loadDependencies(path, inlineLoader);
+  }
+
   /**
    * @internal
    *
    * We always want to make sure the global lang is loaded
    * before loading the scope since you can access both via the pipe/directive.
    */
-  _loadDependencies(
+  private _loadDependencies(
     path: string,
     inlineLoader?: InlineLoader,
   ): Observable<Translation | Translation[]> {
@@ -700,6 +759,12 @@ export class TranslocoService {
       this.config.scopeMapping = {};
     }
     this.config.scopeMapping[scope] = alias;
+  }
+
+  private isScopeObjectArray(
+    translocoScopes: TranslocoScope[],
+  ): translocoScopes is ProviderScope[] {
+    return translocoScopes.every((scope) => isScopeObject(scope));
   }
 
   private isLoadedTranslation(lang: string) {

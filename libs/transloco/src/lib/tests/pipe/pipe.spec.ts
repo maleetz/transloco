@@ -126,7 +126,11 @@ describe('TranslocoPipe', () => {
       pipe.transform(key);
       expect((pipe as any).lastKey).toBe(key);
       runLoader();
-      expect((pipe as any).updateValue).toHaveBeenCalledWith(key, undefined);
+      expect((pipe as any).updateValue).toHaveBeenCalledWith(
+        key,
+        undefined,
+        'en',
+      );
       expect((pipe as any).lastValue).toBe('home english');
       expect(cdrMock.markForCheck).toHaveBeenCalled();
     }));
